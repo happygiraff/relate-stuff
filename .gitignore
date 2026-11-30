@@ -1,0 +1,53 @@
+# --- Relate outputs ---
+*.anc
+*.mut
+*.anc.gz
+*.mut.gz
+*.coal
+*.dist
+*.pairwise.*
+*.haps
+*.haps.gz
+*.sample
+*.sample.gz
+
+# --- tskit / simulation outputs ---
+*.trees
+*.trees.tsz
+*.tsz
+
+# --- genomic data ---
+*.vcf
+*.vcf.gz
+*.bcf
+*.tbi
+*.csi
+*.fa
+*.fa.gz
+*.fasta
+
+# --- results, data, logs ---
+data/
+results/
+output/
+logs/
+*.log
+*.out
+*.err
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.egg-info/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# --- Snakemake ---
+.snakemake/
+
+# --- OS / editor ---
+.DS_Store
+.vscode/
+.idea/
+*.swp
