@@ -33,3 +33,25 @@ run_all_masked runs all the masked files
 
 # everything
 ./run_all_masked.sh
+
+estimating population sizes
+ 
+# --- popsize_all.sh ---
+./popsize_all.sh "*CEU50_*10.00percent_25bins_seed42"         # one seed, to test
+./popsize_all.sh "*CEU50_*10.00percent_25bins_seed4[2-5]"     # masking seeds 42–45
+./popsize_all.sh "*CEU50_*10.00percent_25bins*"               # all CEU50, 10%, 25 bins
+./popsize_all.sh                                              # everything in outputs/
+
+./popsize_all.sh "*CEU50_*" 1.29e-8 force                     # redo finished runs
+THREADS=8 ./popsize_all.sh "*CEU50_*"                         # more threads
+NOPLOT=1 ./popsize_all.sh "*CEU50_*"                          # no R available
+
+# long batch in the background, with a log
+nohup ./popsize_all.sh "*CEU50_*10.00percent_25bins*" > popsize_log.txt 2>&1 &
+tail -f popsize_log.txt
+
+# --- convert_all.sh (originals and _popsize) ---
+./convert_all.sh "*CEU50_*10.00percent_25bins*"
+./convert_all.sh "*_popsize"                                  # only the _popsize outputs
+./convert_all.sh "*CEU50_*" force                             # reconvert everything matching
+./convert_all.sh                                              # everything in outputs/
