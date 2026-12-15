@@ -7,13 +7,39 @@ model: OutOfAfrica_3G09
 
 # One entry per stdpopsim simulation; the name is {chrom}_{map}_{pop}{n}_seed{seed}.
 sims:
-  - {chrom: chr12, map: HapMapII_GRCh37, pop: CEU, n: 50, seed: 1}
-  - {chrom: chr12, map: HapMapII_GRCh37, pop: CEU, n: 500, seed: 1}
+  # - {chrom: chr12, map: HapMapII_GRCh37, pop: CEU, n: 50, seed: 1}
+  # - {chrom: chr12, map: HapMapII_GRCh37, pop: CEU, n: 500, seed: 1}
+  - {chrom: chr12, map: HapMapII_GRCh37, pop: CEU, n: 100, seed: 1}
 
 # Masking: hide `percent` % of SNPs uniformly at random. `bins` allele-count
 # bins are only recorded in the key; the name is {percent}percent_{bins}bins_seed{seed}.
 masks:
   - {percent: 10, bins: 25, seed: 42}
+
+# Polarization error, applied to every masked run.
+# Random flips: an exact share of retained SNPs (percent), one run per percent x seed.
+random_flips:
+  percents: [10]
+  seeds: [7]
+# Major allele coded as ancestral. tie: what to do at exactly n/2,
+# "keep" (correct polarization) or "random" (coin flip; add a seed, e.g. {tie: random, seed: 3}).
+major_flips:
+  - {tie: keep}
+
+# Phasing error, applied to every masked run: each individual gets one swapped
+# segment of each length (bp). One run per arm x seed.
+# offset: null = spread (segments placed independently per individual).
+# offset: a number = clustered: individuals share one region per length, and
+# their segment starts differ by at most `offset` bp; a random `share` of
+# individuals is placed in each region, the rest are spread.
+phase_swaps:
+  lengths: [10000, 50000, 250000, 1000000, 5000000]
+  arms:
+    - {offset: null, share: 1.0}
+    - {offset: 100000, share: 1.0}
+    - {offset: 0, share: 1.0}
+    - {offset: 100000, share: 0.5}
+  seeds: [7]
 
 # Relate settings, the same for every run (reference, control, perturbed).
 relate:
@@ -21,5 +47,18 @@ relate:
   ne: 20000
   seed: 1
 
-# Relate's 3-column genetic map, one per chromosome.
+# HapMapII map as downloaded (columns: Chromosome, Position(bp), Rate(cM/Mb), Map(cM)).
+hapmap_map: genetic_maps/genetic_map_GRCh37_{chrom}.txt
+
+# Relate's 3-column genetic map, one per chromosome (made by rule relate_map).
 relate_map: genetic_maps/genetic_map_GRCh37_{chrom}_as_relate_input.txt
+
+# Scoring hidden SNPs (rules ld, flip_tracking, score).
+score:
+  # Which dates to score each Relate run with: "_popsize" = re-dated by
+  # EstimatePopulationSize, "" = Relate's first dates. Topology is the same;
+  # Felsenstein and the time checks differ.
+  dates: ["_popsize"]
+  ld_window: 500000      # LD with retained SNPs within +/- this many bp
+  # Folder that contains python_code/ (Felsenstein, Sankoff, data_utils).
+  python_code_parent: ../arg-analysis

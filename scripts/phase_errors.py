@@ -9,7 +9,7 @@ and positions are unchanged, so the .sample and .poplabels files need no edits.
 Two placements, with the same segment lengths per individual so they differ
 only in where the errors fall (see :func:`choose_segments`):
 spread (independent per individual) and clustered (individuals share regions,
-with jittered switch points, like real hard-to-phase regions).
+with offset switch points, like real hard-to-phase regions).
 
 As with polarization error (:mod:`snp_keys`), swaps are applied to the masked
 .haps file only: hidden SNPs keep their true phase when scored, and
@@ -23,20 +23,19 @@ from snp_keys import bp_label
 SEGMENT_COLUMNS = ["individual", "length_bp", "start", "end", "cluster", "snps_inside", "hets_swapped"]
 
 
-def swap_tag(n_segments, seed, jitter_bp=None, share=1.0):
+def swap_tag(n_segments, seed, offset_bp=None, share=1.0):
     """Suffix naming a phasing-error run, appended to the masked run's stem.
 
-    Spread: ``_swap5seg_spread_seed7``. Clustered adds the jitter and, when
-    below 1, `share`: ``_swap5seg_cluster100kb_share0.50_seed7``.
+    Spread: ``_swap5seg_spread_seed7``. Clustered always gives the offset and
+    the share: ``_swap5seg_cluster_offset100kb_share0.50_seed7``, and
+    ``_swap5seg_cluster_offset0bp_share1.00_seed7`` with no offset.
     See :func:`choose_segments` for the arguments.
     """
     tag = f"_swap{n_segments}seg"
-    if jitter_bp is None:
+    if offset_bp is None:
         tag += "_spread"
     else:
-        tag += f"_cluster{bp_label(jitter_bp)}"
-        if share < 1.0:
-            tag += f"_share{share:.2f}"
+        tag += f"_cluster_offset{bp_label(offset_bp)}_share{share:.2f}"
     return f"{tag}_seed{seed}"
 
 
@@ -62,7 +61,7 @@ def _start_covering(rng, het_positions, lo, hi, length):
 
 
 def choose_segments(positions, genotypes, lengths, seed, exclude=None,
-                    jitter_bp=None, share=1.0, max_tries=1000):
+                    offset_bp=None, share=1.0, max_tries=1000):
     """Place one swapped segment of each length in `lengths` for every individual.
 
     positions: sorted SNP positions (bp).
@@ -70,24 +69,32 @@ def choose_segments(positions, genotypes, lengths, seed, exclude=None,
     lengths: segment lengths (bp); each individual gets one segment of each.
     exclude: optional ``(start, end)`` bp interval no segment may overlap,
     e.g. the centromere.
-    jitter_bp: None for spread placement; else clustered placement with this
-    much jitter in start position between individuals.
+    offset_bp: None for spread placement; else clustered placement, with
+    individuals' segment starts differing by at most this many bp.
     share: clustered only; share of individuals placed in each region.
 
     Spread: each segment starts uniformly at random between the first and
     last SNP, independently for every individual.
-    Clustered: each length gets one shared region of ``length + jitter_bp``
-    bp, so segments in it overlap but their switch points differ by up to
-    `jitter_bp`. Regions are drawn so that every individual has a het inside,
-    and don't overlap each other or `exclude`. A random
+    Clustered: each length gets one shared region of ``length + offset_bp``
+    bp, so switch points in it differ by up to `offset_bp` (segments are
+    sure to overlap only when `offset_bp` < length). Regions are drawn so that
+    every individual has a het inside, and don't overlap each other or
+    `exclude`. A random
     ``round(share * n_individuals)`` individuals (drawn anew for each length)
     get their segment of that length inside it, placed to cover one of their
     hets in the region chosen at random (so starts lean towards het-dense
     stretches); the rest are placed as in spread mode but outside every region.
+    With ``offset_bp=0`` every clustered segment is the region itself, so
+    all of them switch at exactly the same SNPs (a pure relabelling of the
+    haplotype pair there). A region of only `length` bp where everyone has a
+    het rarely exists, so in this case regions need only contain SNPs, and an
+    individual with no het in the region gets a no-op swap (``hets_swapped``
+    0).
 
     Segments are half-open ``[start, end)``. Within an individual they don't
     overlap each other or `exclude`, and each contains at least one of the
-    individual's hets (otherwise the swap would change nothing). Longest
+    individual's hets (otherwise the swap would change nothing), except
+    clustered segments with ``offset_bp=0`` (see above). Longest
     lengths are placed first so shorter ones fit around them.
     Returns a DataFrame with one row per segment (:data:`SEGMENT_COLUMNS`),
     sorted by individual and start; `cluster` is the region index (0 =
@@ -101,8 +108,8 @@ def choose_segments(positions, genotypes, lengths, seed, exclude=None,
     rng = np.random.default_rng(seed)
     lo, hi = int(positions[0]), int(positions[-1]) + 1
     lengths = sorted(lengths, reverse=True)
-    if lengths[0] + (jitter_bp or 0) > hi - lo:
-        raise ValueError(f"segment of {lengths[0]:,} bp (plus jitter) is longer than the SNP span")
+    if lengths[0] + (offset_bp or 0) > hi - lo:
+        raise ValueError(f"segment of {lengths[0]:,} bp (plus offset) is longer than the SNP span")
 
     def snp_rows(start, end):
         return np.searchsorted(positions, [start, end])
@@ -110,11 +117,14 @@ def choose_segments(positions, genotypes, lengths, seed, exclude=None,
     excluded = [] if exclude is None else [tuple(exclude)]
     # Regions first, so spread segments can avoid them.
     regions = []
-    if jitter_bp is not None:
+    if offset_bp is not None:
+        if offset_bp == 0:
+            region_ok = lambda s, e: np.diff(snp_rows(s, e))[0] > 0           # has SNPs
+        else:
+            region_ok = lambda s, e: het[slice(*snp_rows(s, e))].any(axis=0).all()  # everyone has a het
         for length in lengths:
             regions.append(_draw_interval(
-                rng, lo, hi, length + jitter_bp, excluded + regions, max_tries,
-                accept=lambda s, e: het[slice(*snp_rows(s, e))].any(axis=0).all()))
+                rng, lo, hi, length + offset_bp, excluded + regions, max_tries, accept=region_ok))
 
     taken = [list(excluded) for _ in range(n_ind)]
     rows = []
@@ -126,10 +136,13 @@ def choose_segments(positions, genotypes, lengths, seed, exclude=None,
                 # Regions are disjoint and spread segments avoid them, so a
                 # segment inside its region can't overlap this individual's others.
                 region_lo, region_hi = regions[k]
-                first, last = snp_rows(region_lo, region_hi)
-                het_positions = positions[first:last][het[first:last, ind]]
-                start = _start_covering(rng, het_positions, region_lo, region_hi, length)
-                end = start + length
+                if offset_bp == 0:
+                    start, end = region_lo, region_hi
+                else:
+                    first, last = snp_rows(region_lo, region_hi)
+                    het_positions = positions[first:last][het[first:last, ind]]
+                    start = _start_covering(rng, het_positions, region_lo, region_hi, length)
+                    end = start + length
             else:
                 has_het = lambda s, e: het[slice(*snp_rows(s, e)), ind].any()
                 start, end = _draw_interval(rng, lo, hi, length, taken[ind] + regions, max_tries, has_het)
@@ -172,7 +185,7 @@ def swap_segments(positions, genotypes, segments):
     return out
 
 
-def phase_segments(haps, lengths, seed, exclude=None, jitter_bp=None, share=1.0):
+def phase_segments(haps, lengths, seed, exclude=None, offset_bp=None, share=1.0):
     """Add swapped-segment phasing error to a masked .haps DataFrame.
 
     See :func:`choose_segments` for the arguments.
@@ -182,7 +195,7 @@ def phase_segments(haps, lengths, seed, exclude=None, jitter_bp=None, share=1.0)
     genotypes = haps.iloc[:, 5:].to_numpy(dtype=np.int8)
     if genotypes.shape[1] % 2:
         raise ValueError("odd number of haplotype columns: .haps is not diploid")
-    segments = choose_segments(positions, genotypes, lengths, seed, exclude, jitter_bp, share)
+    segments = choose_segments(positions, genotypes, lengths, seed, exclude, offset_bp, share)
     out = haps.copy()
     out.iloc[:, 5:] = swap_segments(positions, genotypes, segments)
     return out, segments

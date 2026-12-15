@@ -1,0 +1,20 @@
+
+The snakemake files associated to masking and error introduction are Snakefile, config.yaml, and those in
+scripts.
+
+Choices made in the snakefile:
+
+1. delete non-biallelic alleles.
+  - for now, the code maintains the same recombination rate to run relate after, 1.29e8,
+    changing to reflect the small change of getting rid of the non-biallelic alleles.
+    can be changed later. 
+  - the effective mutation rate after non-biallelic have been removed can be recovered from provenance
+  - deleted biallelic alleles can be reconstructed by reruning the unfiltered simulation, 
+    with the same stdpopsim and ms prime versions. they wont be kept rn for storage.
+
+2. make .haps and .samples from relate
+   from the stdpopsim simulated tree, write a temporary vcf file and then make the .haps and .sample 
+   from relate's own converter. this can be done w/o relate but i like it for consistency. vcf is removed
+   but can be recovered from the .trees file
+
+3. 

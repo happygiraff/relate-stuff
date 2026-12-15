@@ -10,8 +10,11 @@ import pandas as pd
 
 POSITION = "SNP position"
 
+
 def bp_label(bp):
-    """Short size label for file names: ``1Mb``, ``100kb`` or ``2500bp``."""
+    """Short size label for file names: ``1Mb``, ``100kb``, ``2500bp`` or ``0bp``."""
+    if bp == 0:
+        return "0bp"
     if bp % 1_000_000 == 0:
         return f"{bp // 1_000_000}Mb"
     if bp % 1_000 == 0:
@@ -24,6 +27,7 @@ def flip_tag(rate, seed, block_bp=None, within=1.0):
 
     Random flips: ``_flip10.00percent_seed7``; blocks add the block size and,
     when below 1, `within`: ``_flip10.00percent_block100kb_within0.30_seed7``.
+    Major-allele polarization is named by :func:`major_tag`.
     """
     tag = f"_flip{100 * rate:.2f}percent"
     if block_bp is not None:
@@ -31,6 +35,19 @@ def flip_tag(rate, seed, block_bp=None, within=1.0):
         if within < 1.0:
             tag += f"_within{within:.2f}"
     return f"{tag}_seed{seed}"
+
+
+def major_tag(tie="keep", seed=None):
+    """Suffix naming a major-allele polarization run (see :func:`polarize_major`).
+
+    ``_flipmajor_tiekeep`` when ties are kept; ``_flipmajor_tierandom_seed3``
+    when ties are broken at random.
+    """
+    if tie == "keep":
+        return "_flipmajor_tiekeep"
+    if tie == "random":
+        return f"_flipmajor_tierandom_seed{seed}"
+    raise ValueError(f"tie must be 'keep' or 'random', not {tie!r}")
 
 
 def read_haps(path):
@@ -49,8 +66,8 @@ def write_haps(haps, path):
 def flip_rows(haps, rows):
     """Flip the polarization of the SNPs at integer `rows` of `haps`.
 
-    Shared by :func:`polarize_random` and :func:`polarize_blocks`.
-    Returns ``(flipped_haps, flip_key)``.
+    Shared by :func:`polarize_random`, :func:`polarize_blocks` and
+    :func:`polarize_major`. Returns ``(flipped_haps, flip_key)``.
     """
     flipped = haps.copy()
     genotypes = flipped.iloc[rows, 5:].to_numpy(dtype=np.int8)
@@ -82,6 +99,32 @@ def polarize_random(haps, rate, seed):
     n_flip = round(rate * len(haps))
     rows = np.sort(np.random.default_rng(seed).choice(len(haps), n_flip, replace=False))
     return flip_rows(haps, rows)
+
+
+def polarize_major(haps, tie="keep", seed=None):
+    """Code the major allele as ancestral (0) at every SNP in `haps`.
+
+    The input is correctly polarized, so this flips exactly the SNPs whose
+    derived count is above n/2: the error an analyst makes by treating the
+    major allele as ancestral. Unlike :func:`polarize_random`, the number of
+    flips is not chosen; it depends on the frequency spectrum.
+
+    tie: what to do with SNPs at exactly n/2. ``"keep"`` leaves them
+    correctly polarized; ``"random"`` flips each with probability 0.5,
+    drawn with `seed`.
+    Returns ``(flipped_haps, flip_key)``.
+    """
+    count = haps.iloc[:, 5:].to_numpy().sum(axis=1, dtype=np.int64)
+    n_haplotypes = haps.shape[1] - 5
+    flip = 2 * count > n_haplotypes
+    if tie == "random":
+        if seed is None:
+            raise ValueError("tie='random' needs a seed")
+        is_tie = 2 * count == n_haplotypes
+        flip |= is_tie & (np.random.default_rng(seed).random(len(count)) < 0.5)
+    elif tie != "keep":
+        raise ValueError(f"tie must be 'keep' or 'random', not {tie!r}")
+    return flip_rows(haps, np.flatnonzero(flip))
 
 
 def choose_blocks(positions, rate, block_bp, seed, within=1.0):
