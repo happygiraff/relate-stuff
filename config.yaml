@@ -1,0 +1,25 @@
+# Paths relative to Relate_sims (current Snakefile folder)
+stdpopsim_dir: ../stdpopsim_simulations
+arg_analysis_dir: ../arg-analysis
+relate_dir: ~/relate
+
+model: OutOfAfrica_3G09
+
+# One entry per stdpopsim simulation; the name is {chrom}_{map}_{pop}{n}_seed{seed}.
+sims:
+  - {chrom: chr12, map: HapMapII_GRCh37, pop: CEU, n: 50, seed: 1}
+  - {chrom: chr12, map: HapMapII_GRCh37, pop: CEU, n: 500, seed: 1}
+
+# Masking: hide `percent` % of SNPs uniformly at random. `bins` allele-count
+# bins are only recorded in the key; the name is {percent}percent_{bins}bins_seed{seed}.
+masks:
+  - {percent: 10, bins: 25, seed: 42}
+
+# Relate settings, the same for every run (reference, control, perturbed).
+relate:
+  mu: 1.29e-8
+  ne: 20000
+  seed: 1
+
+# Relate's 3-column genetic map, one per chromosome.
+relate_map: genetic_maps/genetic_map_GRCh37_{chrom}_as_relate_input.txt
