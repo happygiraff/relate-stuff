@@ -13,18 +13,39 @@ sims:
 
 # Masking: hide `percent` % of SNPs uniformly at random. `bins` allele-count
 # bins are only recorded in the key; the name is {percent}percent_{bins}bins_seed{seed}.
+# when perturb: true, this mask also gets the flip (polarization:currently ransom and major allele),
+# swap (phasing error:currently picking lengths and overlap of swaps) and gap (snps we remove after masking to simulate 
+#unsequenced regions) runs below.
 masks:
-  - {percent: 10, bins: 25, seed: 42}
+  - {percent: 10, bins: 25, seed: 42, perturb: true}
+  - {percent: 20, bins: 25, seed: 42}
+  - {percent: 30, bins: 25, seed: 42}
+  - {percent: 40, bins: 25, seed: 42}
+  - {percent: 50, bins: 25, seed: 42}
 
-# Polarization error, applied to every masked run.
+# Polarization error, applied to every masked run with perturb: true.
 # Random flips: an exact share of retained SNPs (percent), one run per percent x seed.
 random_flips:
   percents: [10]
   seeds: [7]
+
+# Block flips: same exact count as random_flips at the same percent, but
+# clustered in random windows of block_bp bp instead of spread out.
+# within: share of SNPs flipped inside each picked window (1.0 = all).
+# One run per combination of the lists (here 1 x 3 x 1 x 2 = 6), tagged
+# e.g. _flip10.00percent_block100kb_seed7 (adds _within0.30 if below 1).
+# Each run also writes data/flip_blocks_{run}.csv (which windows were flipped).
+block_flips:
+  percents: [10]
+  block_bp: [10000, 100000, 1000000]
+  within: [1.0]
+  seeds: [8]
+
 # Major allele coded as ancestral. tie: what to do at exactly n/2,
 # "keep" (correct polarization) or "random" (coin flip; add a seed, e.g. {tie: random, seed: 3}).
 major_flips:
   - {tie: keep}
+  - {tie: random, seed: 3}
 
 # Phasing error, applied to every masked run: each individual gets one swapped
 # segment of each length (bp). One run per arm x seed.
@@ -39,19 +60,26 @@ phase_swaps:
     - {offset: 100000, share: 1.0}
     - {offset: 0, share: 1.0}
     - {offset: 100000, share: 0.5}
-  seeds: [7]
+  seeds: [8]
+
+# Gaps: unsequenced regions. On each perturb: true mask, remove retained SNPs in
+# random windows of block_bp bp. The mask's hidden SNPs stay as probes.
+# percent: share of ALL SNPs removed (10 here + the 10% mask = 20% missing,
+# matching the uniform 20% mask). within: share removed in each window (1.0 = all).
+# One run per combination, tagged e.g. _gap10.00percent_block100kb_seed42.
+# Each run also writes data/gap_key_{run}.csv (removed SNPs, hidden-key format)
+# and data/gap_blocks_{run}.csv (which windows were removed).
+gaps:
+  percents: [10]
+  block_bp: [10000, 100000, 1000000]
+  within: [1.0]
+  seeds: [43]
 
 # Relate settings, the same for every run (reference, control, perturbed).
 relate:
   mu: 1.29e-8
   ne: 20000
   seed: 1
-
-# HapMapII map as downloaded (columns: Chromosome, Position(bp), Rate(cM/Mb), Map(cM)).
-hapmap_map: genetic_maps/genetic_map_GRCh37_{chrom}.txt
-
-# Relate's 3-column genetic map, one per chromosome (made by rule relate_map).
-relate_map: genetic_maps/genetic_map_GRCh37_{chrom}_as_relate_input.txt
 
 # Scoring hidden SNPs (rules ld, flip_tracking, score).
 score:

@@ -37,6 +37,18 @@ def flip_tag(rate, seed, block_bp=None, within=1.0):
     return f"{tag}_seed{seed}"
 
 
+def gap_tag(rate, block_bp, seed, within=1.0):
+    """Suffix naming a gap run (SNPs removed in blocks; see ``gap_haps.py``).
+
+    rate: share of all SNPs removed, e.g. ``_gap10.00percent_block100kb_seed42``;
+    `within` is added when below 1, as in :func:`flip_tag`.
+    """
+    tag = f"_gap{100 * rate:.2f}percent_block{bp_label(block_bp)}"
+    if within < 1.0:
+        tag += f"_within{within:.2f}"
+    return f"{tag}_seed{seed}"
+
+
 def major_tag(tie="keep", seed=None):
     """Suffix naming a major-allele polarization run (see :func:`polarize_major`).
 

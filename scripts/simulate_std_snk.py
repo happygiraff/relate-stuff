@@ -2,11 +2,12 @@
 
 Writes the truth .trees, then Relate's .haps/.sample with Relate's own
 converter (RelateFileFormats ConvertFromVcf) via a temporary VCF, then the
-.poplabels. Only biallelic sites (exactly one mutation) are kept, before
+.poplabels, then Relate's genetic map from the same stdpopsim map the
+simulation used. Only biallelic sites (exactly one mutation) are kept, before
 anything is written, so the truth .trees and the .haps have the same SNPs.
 Usage: ``python simulate_std_snk.py --model OutOfAfrica_3G09 --chrom chr12
 --map HapMapII_GRCh37 --pop CEU --n 50 --seed 1 --relate ~/relate
---trees ... --haps ... --sample ... --poplabels ...``
+--trees ... --haps ... --sample ... --poplabels ... --relate-map ...``
 """
 import argparse
 import gzip
@@ -120,12 +121,33 @@ def write_poplabels(sample, pop, path):
             f.write(f"{i} {pop} {pop} NA\n")
 
 
+def write_relate_map(rate_map, path):
+    """Write Relate's genetic map from the simulation's msprime ``RateMap``.
+
+    Relate's format: a header, then position (bp), rate (cM/Mb) to the next
+    marker and cumulative map (cM); the last row has rate 0. msprime has no
+    rate before the first or after the last marker (NaN); those ends are left
+    out, so the map starts at 0 cM at the first marker. A missing stretch
+    between markers would be joined silently, so it raises.
+    """
+    known = ~np.isnan(rate_map.rate)
+    first, last = np.flatnonzero(known)[[0, -1]]
+    if not known[first:last + 1].all():
+        raise ValueError("missing-data intervals between markers")
+    pos = np.append(rate_map.left[first:last + 1], rate_map.right[last])
+    rate = np.append(rate_map.rate[first:last + 1] * 1e8, 0.0)  # per bp -> cM/Mb
+    cum = rate_map.get_cumulative_mass(pos) * 100                # Morgans -> cM
+    np.savetxt(path, np.column_stack([pos, rate, cum]), fmt=["%d", "%.10g", "%.10g"],
+               header="pos COMBINED_rate(cM/Mb) Genetic_Map(cM)", comments="")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ["model", "chrom", "map", "pop", "relate", "trees", "haps", "sample", "poplabels"]:
         parser.add_argument(f"--{arg}", required=True)
     parser.add_argument("--n", type=int, required=True, help="diploid individuals")
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--relate-map", required=True, help="Relate's genetic map, written from the simulation's map")
     args = parser.parse_args()
 
     contig = stdpopsim.get_species("HomSap").get_contig(args.chrom, genetic_map=args.map)
@@ -141,6 +163,7 @@ def main():
     ts.dump(args.trees)
     make_haps_sample(ts, args.relate, args.haps, args.sample, args.chrom.removeprefix("chr"))
     write_poplabels(args.sample, args.pop, args.poplabels)
+    write_relate_map(contig.recombination_map, args.relate_map)
 
 
 if __name__ == "__main__":

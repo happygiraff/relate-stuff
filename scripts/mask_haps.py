@@ -2,9 +2,10 @@
 
 Reproduces the original masking notebook (``make_masked_replicate``): the
 hidden SNPs are drawn uniformly at random with pandas
-``DataFrame.sample(frac, random_state=seed)``. The allele-count bins
-(``pd.cut`` into `bins` equal-width bins) are stored in the key for
-reporting only; they do not affect which SNPs are hidden.
+``DataFrame.sample(frac, random_state=seed)``. Draws with the same seed are
+nested: the SNPs hidden at a smaller share are also hidden at a larger one.
+The allele-count bins (``pd.cut`` into `bins` equal-width bins) are stored in
+the key for reporting only; they do not affect which SNPs are hidden.
 Usage: ``python mask_haps.py --haps data/{sim}.haps --percent 10 --bins 25
 --seed 42 --masked-haps ... --key ...``
 """
@@ -35,7 +36,7 @@ def mask_haps(haps, frac, bins, seed):
     `ALT_count_bin` added (see :func:`allele_count_bins`).
     """
     alt_count, alt_bin = allele_count_bins(haps, bins)
-    key = haps.sample(frac=frac, random_state=seed) # random sampling
+    key = haps.sample(frac=frac, random_state=seed)
     masked = haps.drop(index=key.index)
 
     key = key.rename(columns=KEY_COLUMNS)
@@ -45,22 +46,22 @@ def mask_haps(haps, frac, bins, seed):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--haps", required=True)
-    parser.add_argument("--percent", type=float, required=True, help="share of SNPs to hide, in percent")
-    parser.add_argument("--bins", type=int, required=True, help="allele-count bins, for the key only")
-    parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--masked-haps", required=True)
-    parser.add_argument("--key", required=True)
-    args = parser.parse_args()
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--haps", required=True)
+    p.add_argument("--percent", type=float, required=True, help="share of SNPs to hide, in percent")
+    p.add_argument("--bins", type=int, required=True, help="allele-count bins, for the key only")
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--masked-haps", required=True)
+    p.add_argument("--key", required=True)
+    a = p.parse_args()
 
-    haps = read_haps(args.haps)
-    masked, key = mask_haps(haps, args.percent / 100, args.bins, args.seed)
-    write_haps(masked, args.masked_haps)
-    key.to_csv(args.key, index=True)
+    haps = read_haps(a.haps)
+    masked, key = mask_haps(haps, a.percent / 100, a.bins, a.seed)
+    write_haps(masked, a.masked_haps)
+    key.to_csv(a.key, index=True)
 
     print(f"{len(haps):,} SNPs: {len(key):,} hidden, {len(masked):,} kept")
-    per_bin = pd.DataFrame({"SNPs": allele_count_bins(haps, args.bins)[1].value_counts(),
+    per_bin = pd.DataFrame({"SNPs": allele_count_bins(haps, a.bins)[1].value_counts(),
                             "hidden": key["ALT_count_bin"].value_counts()}).fillna(0).astype(int)
     per_bin["share hidden"] = (per_bin["hidden"] / per_bin["SNPs"]).round(3)
     print(per_bin.sort_index().to_string())

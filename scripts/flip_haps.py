@@ -3,16 +3,19 @@
 Hidden SNPs are not in the masked file, so they keep their true polarization.
 Modes (see :mod:`snp_keys`):
   random  flip an exact share of SNPs chosen uniformly (:func:`polarize_random`)
+  blocks  flip the same exact share, clustered in random blocks (:func:`polarize_blocks`);
+          also writes the blocks table
   major   code the major allele as ancestral (:func:`polarize_major`)
 Usage: ``python flip_haps.py --haps data/masked_....haps --out-haps ... --key ...
-random --percent 10 --seed 7`` or ``... major --tie keep``.
+random --percent 10 --seed 7``, ``... blocks --percent 10 --block-bp 100000
+--seed 7 --blocks ...`` or ``... major --tie keep``.
 """
 import argparse
 
 import numpy as np
 import pandas as pd
 
-from snp_keys import polarize_major, polarize_random, read_haps, write_haps
+from snp_keys import polarize_blocks, polarize_major, polarize_random, read_haps, write_haps
 
 
 def print_summary(haps, flip_key):
@@ -40,6 +43,12 @@ def main():
     random = modes.add_parser("random")
     random.add_argument("--percent", type=float, required=True, help="share of SNPs to flip, in percent")
     random.add_argument("--seed", type=int, required=True)
+    blocks = modes.add_parser("blocks")
+    blocks.add_argument("--percent", type=float, required=True, help="share of SNPs to flip, in percent")
+    blocks.add_argument("--block-bp", type=int, required=True)
+    blocks.add_argument("--within", type=float, default=1.0, help="share of SNPs flipped inside a chosen block")
+    blocks.add_argument("--seed", type=int, required=True)
+    blocks.add_argument("--blocks", required=True, help="blocks table CSV")
     major = modes.add_parser("major")
     major.add_argument("--tie", choices=["keep", "random"], required=True, help="SNPs at exactly n/2")
     major.add_argument("--seed", type=int, help="needed with --tie random")
@@ -48,6 +57,11 @@ def main():
     haps = read_haps(args.haps)
     if args.mode == "random":
         flipped, flip_key = polarize_random(haps, args.percent / 100, args.seed)
+    elif args.mode == "blocks":
+        flipped, flip_key, block_table = polarize_blocks(haps, args.percent / 100, args.block_bp,
+                                                         args.seed, args.within)
+        block_table.to_csv(args.blocks, index=False)
+        print(f"{len(block_table):,} blocks of {args.block_bp:,} bp (within={args.within})")
     else:
         flipped, flip_key = polarize_major(haps, args.tie, args.seed)
         n = haps.shape[1] - 5

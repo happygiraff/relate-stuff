@@ -9,7 +9,7 @@ import sys
 # Perturbation names come from the same helpers the scripts and notebooks use.
 sys.path.insert(0, "scripts")
 from phase_errors import swap_tag
-from snp_keys import flip_tag, major_tag
+from snp_keys import flip_tag, gap_tag, major_tag
 
 configfile: "config.yaml"
 
@@ -24,21 +24,25 @@ def mask_tag(m):
     return f"{m['percent']:.2f}percent_{m['bins']}bins_seed{m['seed']}"
 
 
-def relate_map(sim):
-    """Relate's genetic map for a simulation's chromosome."""
-    return config["relate_map"].format(chrom=SIMS[sim]["chrom"])
-
-
 def flip_runs(masked):
     """Polarization runs of one masked run: {name: flip_haps.py mode arguments}.
 
     Names are the masked run's name plus :func:`snp_keys.flip_tag` or
-    :func:`snp_keys.major_tag`.
+    :func:`snp_keys.major_tag`. Block runs are the ones whose arguments start
+    with ``blocks``; rule flip_blocks also writes their blocks table.
     """
     runs = {}
     for percent in config["random_flips"]["percents"]:
         for seed in config["random_flips"]["seeds"]:
             runs[masked + flip_tag(percent / 100, seed)] = f"random --percent {percent} --seed {seed}"
+    b = config["block_flips"]
+    for percent in b["percents"]:
+        for block_bp in b["block_bp"]:
+            for within in b["within"]:
+                for seed in b["seeds"]:
+                    name = masked + flip_tag(percent / 100, seed, block_bp, within)
+                    runs[name] = (f"blocks --percent {percent} --block-bp {block_bp} "
+                                  f"--within {within} --seed {seed}")
     for f in config["major_flips"]:
         seed = f.get("seed")
         args = f"major --tie {f['tie']}" + (f" --seed {seed}" if seed is not None else "")
@@ -66,6 +70,28 @@ def swap_runs(masked):
     return runs
 
 
+def gap_runs(masked):
+    """Gap runs of one masked run: {name: gap_haps.py arguments}.
+
+    One run per percent x block size x within x seed of ``config["gaps"]``.
+    Names are the masked run's name plus :func:`snp_keys.gap_tag`.
+    """
+    g = config["gaps"]
+    runs = {}
+    for percent in g["percents"]:
+        for block_bp in g["block_bp"]:
+            for within in g["within"]:
+                for seed in g["seeds"]:
+                    name = masked + gap_tag(percent / 100, block_bp, seed, within)
+                    runs[name] = f"--percent {percent} --block-bp {block_bp} --within {within} --seed {seed}"
+    return runs
+
+
+def alternatives(names):
+    """Wildcard constraint matching exactly one of `names` (names contain '.')."""
+    return "|".join(map(re.escape, names))
+
+
 SIMS = {sim_name(s): s for s in config["sims"]}
 CHROMS = {s["chrom"] for s in config["sims"]}
 MASKS = {mask_tag(m): m for m in config["masks"]}
@@ -79,69 +105,114 @@ RUNS |= {
     for mask in MASKS
 }
 
+
 # Perturbed runs: name -> the masked run they start from and the script arguments.
-# Polarization error (rule flip) and phasing error (rule swap).
-MASKED = [f"masked_{sim}_{mask}" for sim in SIMS for mask in MASKS]
+# Polarization error (rules flip and flip_blocks), phasing error (rule swap) and
+# gaps (rule gap), only on masks marked `perturb: true`; the other masks get
+# just their control.
+PERTURBED = [f"masked_{sim}_{mask}" for sim in SIMS for mask, m in MASKS.items() if m.get("perturb", False)]
 FLIPS = {
     name: {"masked": masked, "args": args}
-    for masked in MASKED
+    for masked in PERTURBED
     for name, args in flip_runs(masked).items()
 }
+BLOCK_FLIPS = [name for name, f in FLIPS.items() if f["args"].startswith("blocks")]
 SWAPS = {
     name: {"masked": masked, "args": args}
-    for masked in MASKED
+    for masked in PERTURBED
     for name, args in swap_runs(masked).items()
 }
+# Gap runs also need their mask's hidden key and bins, so they keep sim and mask.
+GAPS = {
+    name: {"masked": f"masked_{sim}_{mask}", "sim": sim, "mask": mask, "args": args}
+    for sim in SIMS
+    for mask, m in MASKS.items()
+    if m.get("perturb", False)
+    for name, args in gap_runs(f"masked_{sim}_{mask}").items()
+}
+PERTURBATIONS = FLIPS | SWAPS | GAPS
 RUNS |= {
     name: {"haps": f"data/{name}.haps", "sim": RUNS[p["masked"]]["sim"]}
-    for name, p in (FLIPS | SWAPS).items()
+    for name, p in PERTURBATIONS.items()
 }
 
 # Truth tree sequences live with the other stdpopsim simulations.
 SIM_DIR = f"{config['stdpopsim_dir']}/simulations"
 
-# Scored runs: name -> input files and extra arguments for rule score.
-# Runs built from a masked .haps (control, flips, swaps) are scored on that
-# mask's hidden SNPs, which they never saw. The reference saw every SNP, so it
-# is scored once per mask, and its score name adds the mask.
+# Scored runs: name -> the Relate run, its simulation and mask, and which dates (popsize or not).
+# Runs built from a masked .haps (control, flips, swaps, gaps) are scored on that
+# mask's hidden SNPs. The reference saw every SNP, and is score on the hidden SNPS of a mask.
+# Masks are nested for the same seed and bins, so a larger mask's control never
+# saw a smaller mask's hidden SNPs: each control is also scored on the hidden
+# SNPs of every smaller perturbed mask (name: ..._{big mask}_SCORED_ON_{small mask}),
+# pairing all masking rates and the gap runs on the same probes.
 SCORES = {}
 for dates in config["score"]["dates"]:
     for sim in SIMS:
         for mask in MASKS:
             control = f"masked_{sim}_{mask}"
-            runs = [f"ref_relate_{sim}", control] + [r for r, p in (FLIPS | SWAPS).items() if p["masked"] == control]
-            for run in runs:
-                ref = run.startswith("ref_relate_")
-                name = f"{run}_{mask}{dates}" if ref else f"{run}{dates}"
-                files = {
-                    "truth": f"{SIM_DIR}/{sim}.trees",
-                    "tree": f"outputs/{run}{dates}.trees.tsz",
-                    "hidden": f"data/hidden_snps_key_{sim}_{mask}.csv",
-                    "ld": f"results/ld_{sim}_{mask}.csv",
-                }
-                args = "" if ref else "--withheld"
-                if run in FLIPS:
-                    files["flip_key"] = f"data/flip_key_{run}.csv"
-                    files["flip_tracking"] = f"results/flip_tracking_{name}.csv"
-                    files["mut"] = f"outputs/{run}{dates}.mut.gz"
-                    args += f" --flip-key {files['flip_key']} --flip-tracking {files['flip_tracking']}"
-                SCORES[name] = {"files": files, "args": args, "bins": MASKS[mask]["bins"]}
+            base = {"sim": sim, "mask": mask, "dates": dates}
+            SCORES[f"ref_relate_{sim}_{mask}{dates}"] = base | {"run": f"ref_relate_{sim}", "withheld": False}
+            for run in [control] + [r for r, p in PERTURBATIONS.items() if p["masked"] == control]:
+                SCORES[f"{run}{dates}"] = base | {"run": run, "withheld": True}
+            if MASKS[mask].get("perturb", False):
+                for big, m in MASKS.items():
+                    if (m["seed"], m["bins"]) == (MASKS[mask]["seed"], MASKS[mask]["bins"]) \
+                            and m["percent"] > MASKS[mask]["percent"]:
+                        SCORES[f"masked_{sim}_{big}_SCORED_ON_{mask}{dates}"] = base | {
+                            "run": f"masked_{sim}_{big}", "withheld": True}
 
-# Polarization scores, which also need rule flip_tracking.
-FLIP_SCORES = [n for n, s in SCORES.items() if "flip_key" in s["files"]]
+
+def flip_tracking_files(name):
+    """Inputs of rule flip_tracking for one polarization score name."""
+    s = SCORES[name]
+    return {
+        "truth": f"{SIM_DIR}/{s['sim']}.trees",
+        "hidden": f"data/hidden_snps_key_{s['sim']}_{s['mask']}.csv",
+        "flip_key": f"data/flip_key_{s['run']}.csv",
+        "mut": f"outputs/{s['run']}{s['dates']}.mut.gz",
+    }
+
+
+def score_files(name):
+    """Inputs of rule score for one score name; polarization runs add the flip files."""
+    s = SCORES[name]
+    files = {
+        "truth": f"{SIM_DIR}/{s['sim']}.trees",
+        "tree": f"outputs/{s['run']}{s['dates']}.trees.tsz",
+        "hidden": f"data/hidden_snps_key_{s['sim']}_{s['mask']}.csv",
+        "ld": f"results/ld_{s['sim']}_{s['mask']}.csv",
+    }
+    if s["run"] in FLIPS:
+        files["flip_key"] = f"data/flip_key_{s['run']}.csv"
+        files["flip_tracking"] = f"results/flip_tracking_{name}.csv"
+    return files
+
+
+def score_args(name):
+    """Optional score_hidden_snps.py score arguments for one score name."""
+    files = score_files(name)
+    args = ["--withheld"] if SCORES[name]["withheld"] else []
+    if "flip_key" in files:
+        args += ["--flip-key", files["flip_key"], "--flip-tracking", files["flip_tracking"]]
+    return " ".join(args)
 
 
 # Only configured names match, so a wildcard can't swallow a neighbour's text
 # (e.g. a suffix like _popsize). Run names contain '.', so they are escaped.
+# Rules flip and flip_blocks narrow {flip} further.
 wildcard_constraints:
-    sim="|".join(SIMS),
-    mask="|".join(MASKS),
-    run="|".join(map(re.escape, RUNS)),
-    flip="|".join(map(re.escape, FLIPS)),
-    swap="|".join(map(re.escape, SWAPS)),
-    chrom="|".join(CHROMS),
-    score="|".join(map(re.escape, SCORES)),
-    fscore="|".join(map(re.escape, FLIP_SCORES)),
+    sim=alternatives(SIMS),
+    mask=alternatives(MASKS),
+    run=alternatives(RUNS),
+    flip=alternatives(FLIPS),
+    swap=alternatives(SWAPS),
+    gap=alternatives(GAPS),
+    chrom=alternatives(CHROMS),
+    score=alternatives(SCORES),
+    fscore=alternatives(n for n, s in SCORES.items() if s["run"] in FLIPS),
+
+
 
 
 rule all:
@@ -156,13 +227,15 @@ rule simulate:
     """Simulate with stdpopsim; write the truth .trees and Relate's inputs.
 
     The .haps/.sample come from Relate's own ConvertFromVcf, run by the script
-    on a temporary VCF; see scripts/simulate_std_snk.py.
+    on a temporary VCF. Relate's genetic map (.map) is written from the
+    stdpopsim map the simulation used; see scripts/simulate_std_snk.py.
     """
     output:
         trees=f"{SIM_DIR}/{{sim}}.trees",
         haps="data/{sim}.haps",
         sample="data/{sim}.sample",
         poplabels="data/{sim}.poplabels",
+        relate_map="data/{sim}.map",
     params:
         s=lambda w: SIMS[w.sim],
     log:
@@ -181,6 +254,7 @@ rule simulate:
             --haps {output.haps} \
             --sample {output.sample} \
             --poplabels {output.poplabels} \
+            --relate-map {output.relate_map} \
             > {log} 2>&1
         """
 
@@ -218,13 +292,15 @@ rule flip:
 
     Only retained SNPs are in the masked file, so hidden SNPs keep their true
     polarization. The mode (random or major) and its settings come from
-    FLIPS; see scripts/flip_haps.py.
+    FLIPS; see scripts/flip_haps.py. Block flips are made by rule flip_blocks.
     """
     input:
         haps=lambda w: RUNS[FLIPS[w.flip]["masked"]]["haps"],
     output:
         haps="data/{flip}.haps",
         key="data/flip_key_{flip}.csv",
+    wildcard_constraints:
+        flip=alternatives(f for f in FLIPS if f not in BLOCK_FLIPS),
     params:
         args=lambda w: FLIPS[w.flip]["args"],
     log:
@@ -236,6 +312,36 @@ rule flip:
             --out-haps {output.haps} \
             --key {output.key} \
             {params.args} \
+            > {log} 2>&1
+        """
+
+
+rule flip_blocks:
+    """Block polarization error: as rule flip, plus the blocks table.
+
+    The flip key gains a block_id column linking each flip to
+    data/flip_blocks_{flip}.csv; see snp_keys.polarize_blocks.
+    """
+    input:
+        haps=lambda w: RUNS[FLIPS[w.flip]["masked"]]["haps"],
+    output:
+        haps="data/{flip}.haps",
+        key="data/flip_key_{flip}.csv",
+        blocks="data/flip_blocks_{flip}.csv",
+    wildcard_constraints:
+        flip=alternatives(BLOCK_FLIPS),
+    params:
+        args=lambda w: FLIPS[w.flip]["args"],
+    log:
+        "logs/flip/{flip}.log",
+    shell:
+        """
+        python scripts/flip_haps.py \
+            --haps {input.haps} \
+            --out-haps {output.haps} \
+            --key {output.key} \
+            {params.args} \
+            --blocks {output.blocks} \
             > {log} 2>&1
         """
 
@@ -268,20 +374,37 @@ rule swap:
         """
 
 
-rule relate_map:
-    """Relate's genetic map: the HapMapII map without its Chromosome column.
+rule gap:
+    """Remove retained SNPs in random blocks (unsequenced gaps); Relate is not told.
 
-    Relate reads three columns (position, rate, cumulative map) and skips the
-    header line. The dropped column must hold only this chromosome.
+    Starts from a masked .haps; the masked run's hidden SNPs stay the probes,
+    so the run is scored on the same SNPs as its control. Writes the .haps
+    without the gaps, a key of the removed SNPs (hidden-key format) and the
+    blocks table. Settings come from GAPS (see gap_runs); see scripts/gap_haps.py.
     """
     input:
-        config["hapmap_map"],
+        haps=lambda w: RUNS[GAPS[w.gap]["masked"]]["haps"],
+        hidden=lambda w: f"data/hidden_snps_key_{GAPS[w.gap]['sim']}_{GAPS[w.gap]['mask']}.csv",
     output:
-        config["relate_map"],
+        haps="data/{gap}.haps",
+        key="data/gap_key_{gap}.csv",
+        blocks="data/gap_blocks_{gap}.csv",
+    params:
+        args=lambda w: GAPS[w.gap]["args"],
+        bins=lambda w: MASKS[GAPS[w.gap]["mask"]]["bins"],
+    log:
+        "logs/gap/{gap}.log",
     shell:
         """
-        awk -F '\\t' 'NR > 1 && $1 != "{wildcards.chrom}" {{print "row " NR ": chromosome " $1; exit 1}}' {input}
-        cut -f 2- {input} > {output}
+        python scripts/gap_haps.py \
+            --haps {input.haps} \
+            --hidden-key {input.hidden} \
+            --bins {params.bins} \
+            {params.args} \
+            --out-haps {output.haps} \
+            --key {output.key} \
+            --blocks {output.blocks} \
+            > {log} 2>&1
         """
 
 
@@ -296,7 +419,7 @@ rule relate:
         haps=lambda w: RUNS[w.run]["haps"],
         sample=lambda w: f"data/{RUNS[w.run]['sim']}.sample",
         poplabels=lambda w: f"data/{RUNS[w.run]['sim']}.poplabels",
-        genetic_map=lambda w: relate_map(RUNS[w.run]["sim"]),
+        genetic_map=lambda w: f"data/{RUNS[w.run]['sim']}.map",
     output:
         anc="outputs/{run}.anc.gz",
         mut="outputs/{run}.mut.gz",
@@ -360,11 +483,11 @@ rule flip_tracking:
     See scripts/score_hidden_snps.py.
     """
     input:
-        unpack(lambda w: {k: SCORES[w.fscore]["files"][k] for k in ("truth", "hidden", "flip_key", "mut")}),
+        unpack(lambda w: flip_tracking_files(w.fscore)),
     output:
         "results/flip_tracking_{fscore}.csv",
     params:
-        bins=lambda w: SCORES[w.fscore]["bins"],
+        bins=lambda w: MASKS[SCORES[w.fscore]["mask"]]["bins"],
     log:
         "logs/flip_tracking/{fscore}.log",
     shell:
@@ -389,11 +512,11 @@ rule score:
     control fails. See scripts/score_hidden_snps.py.
     """
     input:
-        unpack(lambda w: {k: v for k, v in SCORES[w.score]["files"].items() if k != "mut"}),
+        unpack(lambda w: score_files(w.score)),
     output:
         "results/all_methods_{score}.csv",
     params:
-        extra=lambda w: SCORES[w.score]["args"],
+        extra=lambda w: score_args(w.score),
     log:
         "logs/score/{score}.log",
     shell:
